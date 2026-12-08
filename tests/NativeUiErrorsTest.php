@@ -7,11 +7,13 @@ use Illuminate\Contracts\Debug\ShouldntReport;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Native\Mobile\AsyncTask;
 use ZXN\NativeWatch\Core\Client;
 use ZXN\NativeWatch\Mobile\MobileServiceProvider;
 use ZXN\NativeWatch\Mobile\NativeUiLifecycle;
 use ZXN\NativeWatch\Mobile\Tests\Fixtures\NativeUiScreen;
 
+require_once __DIR__.'/Fixtures/AsyncTask.php';
 require_once __DIR__.'/Fixtures/bridge.php';
 require_once __DIR__.'/Fixtures/NativeUiParent.stub';
 
@@ -21,6 +23,7 @@ beforeEach(function (): void {
     Http::fake(['zxguard.test/*' => static fn () => config('nativewatch.testing_offline', false)
         ? throw new ConnectionException('Offline')
         : Http::response(status: 202)]);
+    AsyncTask::reset(available: true);
     $GLOBALS['nativewatch_bridge'] = ['reports' => [], 'calls' => [], 'generation' => str_repeat('a', 32)];
     config([
         'nativephp-internal.running' => true,
@@ -31,7 +34,7 @@ beforeEach(function (): void {
     $this->app->register(MobileServiceProvider::class);
 });
 
-it('paints the original overlay before reporting a handled UI error', function (): void {
+it('paints the original overlay before reporting a handled UI error without blocking on HTTP', function (): void {
     $screen = new NativeUiScreen;
     $error = new RuntimeException('The native import failed.');
     $screen->onUiEvent = static fn () => throw $error;
@@ -42,8 +45,14 @@ it('paints the original overlay before reporting a handled UI error', function (
 
     $screen->press(['type' => 1, 'callback_id' => 7, 'health_value' => 'private-diary-sentinel']);
 
+    Http::assertNothingSent();
     expect($screen->uiEvents)->toHaveCount(1)
-        ->and(app(Client::class)->pending())->toBe(0);
+        ->and(app(Client::class)->pending())->toBe(1)
+        ->and(AsyncTask::$dispatched)->toHaveCount(1);
+
+    AsyncTask::drain();
+
+    expect(app(Client::class)->pending())->toBe(0);
     Http::assertSentCount(1);
     Http::assertSent(fn (Request $request): bool => $request['exception']['value'] === 'The native import failed.'
         && ! str_contains($request->body(), 'private-diary-sentinel'));
@@ -60,7 +69,11 @@ it('reports the same error overlay only once when it is repainted', function ():
     $screen->renderErrorScreen($error);
     $screen->renderErrorScreen($error);
 
-    expect($screen->painted)->toBe([$error, $error])->and($reports)->toBe(1);
+    expect($screen->painted)->toBe([$error, $error])
+        ->and($reports)->toBe(1)
+        ->and(AsyncTask::$dispatched)->toHaveCount(1);
+
+    AsyncTask::drain();
     Http::assertSentCount(1);
 });
 
@@ -71,7 +84,11 @@ it('reports an error handled by the native callback dispatcher', function (): vo
 
     $screen->receiveNative(['event' => 'example.failed']);
 
-    expect($screen->painted)->toBe([$error]);
+    expect($screen->painted)->toBe([$error])
+        ->and(AsyncTask::$dispatched)->toHaveCount(1);
+    Http::assertNothingSent();
+
+    AsyncTask::drain();
     Http::assertSentCount(1);
     Http::assertSent(fn (Request $request): bool => $request['exception']['value'] === 'The native callback failed.');
 });
@@ -98,22 +115,32 @@ it('keeps reporting denied while preserving the native error screen', function (
     Http::assertNothingSent();
 });
 
-it('retries an offline error after a later successful interaction', function (): void {
+it('retries an offline error in background after backoff expires on a later interaction', function (): void {
     config(['nativewatch.testing_offline' => true]);
     $screen = new NativeUiScreen;
     $screen->onUiEvent = static fn () => throw new RuntimeException('Queued native UI error.');
     $screen->press();
-    expect(app(Client::class)->pending())->toBe(1);
+    AsyncTask::drain();
+    expect(app(Client::class)->pending())->toBe(1)
+        ->and(app(Client::class)->isBackedOff())->toBeTrue();
 
     config(['nativewatch.testing_offline' => false]);
     $screen->onUiEvent = null;
+
+    // During backoff, interactions do not schedule another flush.
     $screen->press();
+    expect(AsyncTask::$dispatched)->toHaveCount(0);
+
+    $this->travel(16)->seconds();
+    $screen->press();
+    expect(AsyncTask::$dispatched)->toHaveCount(1);
+    AsyncTask::drain();
 
     expect(app(Client::class)->pending())->toBe(0);
     Http::assertSent(fn (Request $request): bool => $request['exception']['value'] === 'Queued native UI error.');
 });
 
-it('drains activities and clears scope after native callbacks', function (): void {
+it('persists activities and clears scope after native callbacks, delivering in background', function (): void {
     $client = app(Client::class);
     $screen = new NativeUiScreen;
     $screen->onNativeEvent = function () use ($client): void {
@@ -123,6 +150,9 @@ it('drains activities and clears scope after native callbacks', function (): voi
     $event = ['event' => 'example.finished', 'payload' => ['health_value' => 'private-native-sentinel']];
 
     $screen->receiveNative($event);
+    Http::assertNothingSent();
+    AsyncTask::drain();
+
     $client->captureMessage('After the native callback');
     $client->flush();
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ZXN\NativeWatch\Mobile;
 
+use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Native\Mobile\Runtime;
@@ -54,8 +55,20 @@ final class MobileServiceProvider extends NativeWatchServiceProvider
     {
         $this->app->singleton(NativeCrashes::class);
         $this->app->singleton(FatalErrors::class);
+        $this->app->singleton(BackgroundFlush::class, function (Application $app): BackgroundFlush {
+            $repository = $app->make('config');
+            $outboxPath = (string) ($repository->get('nativewatch.outbox.path') ?? $app->storagePath('nativewatch/outbox'));
+
+            return new BackgroundFlush(
+                $app->make(Client::class),
+                $app->make(Config::class),
+                $repository,
+                $outboxPath,
+            );
+        });
 
         $this->listenForNativeUiScreens();
+        $this->flushAfterBackgroundCommands();
 
         $errorLog = $this->app->storagePath('nativewatch/php-errors.log');
 
@@ -107,5 +120,31 @@ final class MobileServiceProvider extends NativeWatchServiceProvider
                 }
             });
         }
+    }
+
+    /**
+     * NativePHP runs AsyncTask closures and scheduled commands through Runtime::artisan(),
+     * which invokes Artisan::call() without firing application termination callbacks.
+     * Flushing on CommandFinished delivers queued reports from that background lane.
+     */
+    private function flushAfterBackgroundCommands(): void
+    {
+        $this->app->make(Dispatcher::class)->listen(CommandFinished::class, function (CommandFinished $event): void {
+            $command = (string) $event->command;
+
+            if ($command === '' || str_starts_with($command, 'nativewatch:')) {
+                return;
+            }
+
+            if ($command !== 'native:async:run' && ! new Bridge()->isAvailable()) {
+                return;
+            }
+
+            try {
+                $this->app->make(BackgroundFlush::class)->run();
+            } catch (Throwable) {
+                // Telemetry delivery must never fail a background command.
+            }
+        });
     }
 }

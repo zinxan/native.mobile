@@ -14,7 +14,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.4",
-        "zinxan/native-core": "^0.2"
+        "zinxan/native-core": "^0.2.3"
     },
     "suggest": {
         "nativephp/mobile": "NativePHP Mobile 4; native UI integration is verified with 4.5."

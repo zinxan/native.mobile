@@ -5,10 +5,6 @@ You do not need to write Swift, request an advertising identifier, or call an
 iOS permission dialog. Add your app's disclosure and optional control before
 allowing collection. Keep the app usable when the user declines.
 
-The native UI adapter below is available in mobile SDK **0.2.1 and later**.
-Version 0.2.0 has the consent API but not `ReportsNativeUiErrors`.
-Require `zinxan/native-mobile:^0.2.1` and rebuild the native app.
-
 ## Install and rebuild
 
 ```sh
@@ -90,14 +86,16 @@ abstract class AppNativeComponent extends NativeComponent
 Make your app's screens extend that base. The adapter preserves the parent error
 overlay, reports the original exception through Laravel's reporting policy, and
 avoids reporting a repaint of the same exception twice. It stores activities and
-attempts delivery after UI/native callbacks; screen lifecycle events also collect
-previous native/PHP fatal reports and drain the outbox before the loop waits.
-Scope is cleared between interactions/screens. The adapter never records native
-tree or event payloads, and collection/delivery remains behind diagnostic consent.
-A failed interaction retains its scope until the outer error screen reports it,
-so its breadcrumbs are included before that scope is cleared.
-Delivery attempts use the configured SDK network timeouts. They run after the
-parent interaction/error screen, while the PHP event loop still owns that thread.
+schedules background delivery after UI/native callbacks; screen lifecycle events
+also collect previous native/PHP fatal reports and queue background delivery
+without blocking navigation. Scope is cleared between interactions/screens. The
+adapter never records native tree or event payloads, and collection/delivery
+remains behind diagnostic consent. A failed interaction retains its scope until
+the outer error screen reports it, so its breadcrumbs are included before that
+scope is cleared.
+Delivery attempts use the configured SDK network timeouts and exponential
+backoff on failures, running on NativePHP's background async/command lane rather
+than blocking the UI event loop.
 
 An app catch that handles an error without displaying the component error screen
 must still call `report($error)` or `NativeWatch::captureException($error)` if it
