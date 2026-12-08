@@ -8,7 +8,8 @@ use Throwable;
 use ZXN\NativeWatch\Core\Client;
 
 /**
- * Drains diagnostics while a native component's PHP request remains open.
+ * Collects crash reports, persists activity and schedules off-thread delivery while a
+ * native component's PHP request remains open.
  */
 final readonly class NativeUiLifecycle
 {
@@ -16,6 +17,7 @@ final readonly class NativeUiLifecycle
         private Client $client,
         private NativeCrashes $nativeCrashes,
         private FatalErrors $fatalErrors,
+        private BackgroundFlush $backgroundFlush,
     ) {}
 
     public function handle(): void
@@ -29,7 +31,7 @@ final readonly class NativeUiLifecycle
 
         try {
             $this->client->storeActivities();
-            $this->client->flush();
+            $this->backgroundFlush->schedule();
         } catch (Throwable) {
             // Diagnostics must never escape into the native event loop.
         } finally {

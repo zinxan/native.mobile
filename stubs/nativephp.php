@@ -7,6 +7,37 @@ namespace Native\Mobile {
     {
         public static function onReset(callable $callback): void {}
     }
+
+    final class AsyncTask
+    {
+        public static function dispatch(mixed ...$args): PendingAsyncTask
+        {
+            return new PendingAsyncTask;
+        }
+
+        public static function isFaked(): bool
+        {
+            return false;
+        }
+    }
+
+    final class PendingAsyncTask
+    {
+        public function timeout(int $seconds): static
+        {
+            return $this;
+        }
+
+        public function failed(\Closure $callback): static
+        {
+            return $this;
+        }
+
+        public function start(): bool
+        {
+            return false;
+        }
+    }
 }
 
 namespace Native\Mobile\Events\PushNotification {
